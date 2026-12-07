@@ -1,0 +1,22 @@
+{
+  "status": "UNBOUND_REVIEW_ONLY",
+  "repository_id": null,
+  "organization_id": null,
+  "environment_id": null,
+  "owner_id": 275107298,
+  "owner_login": "usdimpact",
+  "controller_workflow_id": null,
+  "child_workflow_id": null,
+  "ledger_rule_id": null,
+  "anchor_create_rule_id": null,
+  "anchor_immutable_rule_id": null,
+  "main_freeze_rule_id": null,
+  "admin_role_id": null,
+  "campaign": "probesynthetic01",
+  "timing": {
+    "api_budget_s": 840,
+    "child_wait_s": 180,
+    "approval_wait_s": 480,
+    "poll_s": 30
+  }
+}
