@@ -1,0 +1,237 @@
+name: Synthetic probe child
+on:
+  workflow_dispatch:
+    inputs:
+      case:
+        required: true
+        type: string
+      controller_run_id:
+        required: true
+        type: string
+permissions: {}
+jobs:
+  probe-child:
+    name: probe-child
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: probe-gate
+      deployment: false
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Bounded fictional provider observations
+        shell: bash
+        env:
+          QUAL_API_TOKEN: ${{ github.token }}
+          PROBE_CASE: ${{ inputs.case }}
+          PROBE_PARENT_RUN_ID: ${{ inputs.controller_run_id }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'QUAL_PY'
+          """Synthetic Stage-0 only. Exact code is inlined into the two proposed workflows.
+          No external network except fixed GitHub API; no mutation retries; no raw logs.
+          Not authorized for installation or execution by the preparation decision.
+          """
+          import base64, hashlib, http.client, json, os, re, ssl, sys, threading, time
+
+          REPO='usd-impact-qualification/controller-probe-2026-12'
+          BASE='/repos/'+REPO
+          VERSION='2026-03-10'
+          ENV='probe-gate'
+          CASES=('PR-1','PR-2','PR-3','PR-4','PR-5','PR-6','PR-7','PR-8')
+          TIMING={'api_budget_s':840,'child_wait_s':180,'approval_wait_s':480,'poll_s':30}  # invariant: child_wait+approval_wait+120 < api_budget < 60*timeout-minutes(20)
+          POLICY_PATH='.qualification/probe-policy.json'
+          OWNER_LOGIN='usdimpact'
+          OWNER_ID=275107298
+          KEYS={'status','repository_id','organization_id','environment_id','owner_id','owner_login','controller_workflow_id','child_workflow_id','ledger_rule_id','anchor_create_rule_id','anchor_immutable_rule_id','main_freeze_rule_id','admin_role_id','campaign','timing'}
+
+          class Stop(Exception):pass
+
+          def need(ok,why):
+              if not ok:raise Stop(why)
+
+          def pos(v):return type(v) is int and v>0
+
+          def hex40(v):return type(v) is str and re.fullmatch('[0-9a-f]{40}',v) is not None
+
+          def canonical(v):return json.dumps(v,sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False).encode('utf-8')
+
+          def parse(data):
+              def unique(pairs):
+                  d={}
+                  for k,v in pairs:
+                      need(k not in d,'DUPLICATE_JSON');d[k]=v
+                  return d
+              def bad(_):raise Stop('JSON_CONSTANT')
+              try:return json.loads(data.decode('utf-8','strict'),object_pairs_hook=unique,parse_constant=bad)
+              except (UnicodeError,ValueError,RecursionError):raise Stop('JSON_PARSE') from None
+
+          def numeric_env(k):
+              s=os.environ.get(k,'');need(re.fullmatch('[1-9][0-9]{0,19}',s) is not None,'CONTEXT_ID');return int(s)
+
+          def emit(case,kind,**values):
+              # Public-safe fixed schemas. No API bodies, exceptions, token values, paths or raw diagnostics.
+              allowed={'run_id','job_id','actor_id','status_code','second_status_code','api_version_selected','ref_match','owner_readback_required','synthetic_only','guest_boundary_partial','result','rule_id','controller_run_id','child_run_id','approval_history_match','main_protected_flag','branch_policy_rule_present'}
+              need(case in CASES and kind in ('OBSERVATION','STOP','OWNER_ACTION_REQUIRED','PARTIAL') and set(values)<=allowed,'LOG_SCHEMA')
+              for k,v in values.items():
+                  need(type(v) in (int,bool) or (k=='result' and type(v) is str and re.fullmatch('[A-Z0-9_]{1,80}',v) is not None),'LOG_VALUE')
+              print(canonical({'case':case,'kind':kind,**values}).decode(),flush=True)
+
+          class API:
+              def __init__(self,token,read_only):
+                  need(type(token) is str and 20<=len(token)<=4096 and '\n' not in token and '\r' not in token,'TOKEN_ABSENT')
+                  need(type(read_only) is bool,'API_MODE');self.read_only=read_only;self.token=token;self.lock=threading.Lock();self.count=0;self.end=time.monotonic()+TIMING['api_budget_s']
+              def request(self,method,path,body=None,allowed=(200,)):
+                  need(not self.read_only or method=='GET','READ_ONLY_CLIENT')
+                  need(method in ('GET','POST','PATCH','DELETE') and (path.startswith('/') or (method=='GET' and path=='')) and not path.startswith('//') and not any(c in path for c in ('\r','\n','#','\\','..')),'REQUEST_PATH')
+                  # Method/path allowlist for the synthetic probe only; no arbitrary URL or endpoint.
+                  patterns={
+                      'GET':(r'',r'/contents/\.qualification/probe-policy\.json\?ref=[0-9a-f]{40}',r'/branches/main',r'/environments/probe-gate',r'/environments/probe-gate/deployment-branch-policies\?per_page=100',r'/rulesets\?includes_parents=true&per_page=100',r'/rulesets/[1-9][0-9]*',r'/actions/runs/[1-9][0-9]*',r'/actions/runs/[1-9][0-9]*/approvals',r'/actions/runs/[1-9][0-9]*/attempts/1/jobs\?per_page=100',r'/git/ref/heads/qual-launch-v1-probe[a-z0-9]{6,36}-PR4-(owner|controller-denied)',r'/git/ref/tags/qual-ledger-v1-probe[a-z0-9]{6,36}-PR5-collision',r'/git/commits/[0-9a-f]{40}',r'/git/tags/[0-9a-f]{40}'),
+                      'POST':(r'/actions/workflows/[1-9][0-9]*/dispatches',r'/actions/runs/[1-9][0-9]*/pending_deployments',r'/git/refs',r'/git/commits',r'/git/tags'),
+                      'PATCH':(r'/git/refs/heads/main',r'/git/refs/heads/qual-launch-v1-probe[a-z0-9]{6,36}-PR4-owner',r'/git/refs/tags/qual-ledger-v1-probe[a-z0-9]{6,36}-PR5-collision'),
+                      'DELETE':(r'/git/refs/heads/qual-launch-v1-probe[a-z0-9]{6,36}-PR4-owner',r'/git/refs/tags/qual-ledger-v1-probe[a-z0-9]{6,36}-PR5-collision'),
+                  }
+                  need(any(re.fullmatch(pattern,path) is not None for pattern in patterns[method]),'ENDPOINT_NOT_ALLOWED')
+                  with self.lock:
+                      self.count+=1;need(self.count<=180 and time.monotonic()<self.end,'REQUEST_BUDGET')
+                  payload=canonical(body) if body is not None else None
+                  conn=http.client.HTTPSConnection('api.github.com',443,timeout=8,context=ssl.create_default_context())
+                  try:
+                      conn.request(method,BASE+path,body=payload,headers={'Authorization':'Bearer '+self.token,'Accept':'application/vnd.github+json','Content-Type':'application/json','X-GitHub-Api-Version':VERSION,'User-Agent':'qualification-synthetic-probe-v1'})
+                      response=conn.getresponse();status=response.status
+                      # Never follow redirects. Version evidence is required even on expected denial.
+                      need(response.getheader('X-GitHub-Api-Version-Selected')==VERSION,'API_VERSION_EVIDENCE_ABSENT_'+str(status))
+                      remaining=response.getheader('X-RateLimit-Remaining')
+                      need(remaining is not None and remaining.isdigit() and int(remaining)>20,'RATE_LIMIT_EVIDENCE_'+str(status))
+                      raw=response.read(1048577);need(len(raw)<=1048576,'RESPONSE_BOUND')
+                      need(status in allowed,'UNEXPECTED_HTTP_STATUS_'+str(status))
+                      if status==204:return status,None
+                      need('json' in (response.getheader('Content-Type') or '').lower(),'RESPONSE_TYPE')
+                      return status,parse(raw)
+                  except Stop:raise
+                  except Exception:raise Stop('REQUEST_AMBIGUOUS_NO_RETRY') from None
+                  finally:conn.close()
+              def get(self,path):return self.request('GET',path)[1]
+
+
+          def policy_read(api,head):
+              need(hex40(head),'HEAD_SHA');data=api.get('/contents/'+POLICY_PATH+'?ref='+head)
+              need(type(data) is dict and data.get('type')=='file' and data.get('encoding')=='base64' and type(data.get('content')) is str and type(data.get('size')) is int and 0<data['size']<=8192,'POLICY_FILE')
+              try:raw=base64.b64decode(data['content'].replace('\n',''),validate=True)
+              except Exception:raise Stop('POLICY_ENCODING') from None
+              need(len(raw)==data['size'] and hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==data.get('sha'),'POLICY_BLOB')
+              p=parse(raw);need(type(p) is dict and set(p)==KEYS,'POLICY_KEYS')
+              need(p['status']=='BOUND_FOR_SEPARATE_AUTHORIZATION','POLICY_UNBOUND')
+              need(type(p['timing']) is dict and set(p['timing'])==set(TIMING) and all(type(p['timing'][k]) is int and p['timing'][k]==v for k,v in TIMING.items()),'POLICY_TIMING')
+              need(TIMING['child_wait_s']+TIMING['approval_wait_s']+120<TIMING['api_budget_s']<1200,'TIMING_BOUNDS')
+              ids=KEYS-{'status','owner_login','campaign','timing'}
+              need(all(pos(p[k]) for k in ids),'POLICY_IDS')
+              need(p['owner_id']==OWNER_ID and p['owner_login']==OWNER_LOGIN,'POLICY_OWNER')
+              need(type(p['campaign']) is str and re.fullmatch(r'probe[a-z0-9]{6,36}',p['campaign']) is not None,'PROBE_NAMESPACE')
+              need(len({p[k] for k in ('ledger_rule_id','anchor_create_rule_id','anchor_immutable_rule_id','main_freeze_rule_id')})==4,'POLICY_RULE_IDS')
+              need(p['controller_workflow_id']!=p['child_workflow_id'],'POLICY_WORKFLOW_IDS')
+              return p
+
+
+          def rule(api,id,target,pattern,types,bypass):
+              r=api.get('/rulesets/'+str(id));need(type(r) is dict and r.get('id')==id and r.get('target')==target and r.get('enforcement')=='active','RULE_ID_TARGET')
+              need(r.get('source_type')=='Repository' and r.get('source')==REPO,'RULE_SOURCE')
+              need(r.get('conditions')=={'ref_name':{'include':[pattern],'exclude':[]}},'RULE_PATTERN')
+              need(type(r.get('rules')) is list and len(r['rules'])==len(types) and all(type(x) is dict for x in r['rules']) and {x.get('type') for x in r['rules']}==set(types),'RULE_TYPES')
+              for x in r['rules']:
+                  params=x.get('parameters')
+                  need((type(params) is dict and set(params)=={'update_allows_fetch_and_merge'} and params['update_allows_fetch_and_merge'] is False) if x.get('type')=='update' else (params is None or (type(params) is dict and not params)),'RULE_PARAMS')
+              a=r.get('bypass_actors');need(type(a) is list and len(a)==len(bypass),'RULE_BYPASS_ABSENT')
+              # Read back exact role ID, type and mode; no unexpected bypass actor.
+              need(a==bypass,'RULE_BYPASS')
+
+
+          def preflight(api,p,head):
+              repo=api.get('');need(type(repo) is dict and repo.get('full_name')==REPO and repo.get('id')==p['repository_id'] and repo.get('visibility')=='public' and repo.get('default_branch')=='main' and repo.get('has_pages') is False,'REPO_SCOPE')
+              need(repo.get('owner',{}).get('id')==p['organization_id'] and repo['owner'].get('type')=='Organization','ORG_SCOPE')
+              branch=api.get('/branches/main');need(branch.get('commit',{}).get('sha')==head,'MAIN_DRIFT');need(type(branch.get('protected')) is bool,'MAIN_PROTECTED_FIELD');p['_main_protected_flag']=branch['protected']  # observed, not assumed (PR-8)
+              env=api.get('/environments/'+ENV);need(env.get('id')==p['environment_id'] and env.get('name')==ENV and env.get('can_admins_bypass') is False,'ENV_POLICY')
+              need(env.get('deployment_branch_policy')=={'protected_branches':False,'custom_branch_policies':True},'ENV_BRANCH_POLICY')
+              prs=env.get('protection_rules');need(type(prs) is list and all(type(x) is dict and type(x.get('type')) is str for x in prs),'ENV_RULES')
+              need(sorted(x['type'] for x in prs) in (['required_reviewers'],['branch_policy','required_reviewers']),'ENV_RULES')
+              p['_branch_policy_rule_present']=any(x['type']=='branch_policy' for x in prs)  # observed shape, reported by PR-8
+              rr=[x for x in prs if x['type']=='required_reviewers'][0];need(rr.get('prevent_self_review') is False,'ENV_SELF_REVIEW')
+              revs=rr.get('reviewers');need(type(revs) is list and len(revs)==1 and revs[0].get('type')=='User' and revs[0].get('reviewer',{}).get('id')==OWNER_ID and revs[0]['reviewer'].get('login')==OWNER_LOGIN,'ENV_OWNER')
+              bp=api.get('/environments/'+ENV+'/deployment-branch-policies?per_page=100');need(bp.get('total_count')==1 and type(bp.get('branch_policies')) is list and len(bp['branch_policies'])==1,'BRANCH_POLICY_COUNT')
+              need(bp['branch_policies'][0].get('name')=='main' and bp['branch_policies'][0].get('type')=='branch','BRANCH_POLICY_MAIN')
+              expected={p[k] for k in ('ledger_rule_id','anchor_create_rule_id','anchor_immutable_rule_id','main_freeze_rule_id')}
+              rs=api.get('/rulesets?includes_parents=true&per_page=100');need(type(rs) is list and len(rs)==4 and {r.get('id') for r in rs}==expected,'RULESET_INVENTORY')
+              rule(api,p['ledger_rule_id'],'tag','refs/tags/qual-ledger-v1-probe*',('update','deletion','non_fast_forward'),[])
+              rule(api,p['anchor_create_rule_id'],'branch','refs/heads/qual-launch-v1-probe*',('creation',),[{'actor_id':p['admin_role_id'],'actor_type':'RepositoryRole','bypass_mode':'always'}])
+              rule(api,p['anchor_immutable_rule_id'],'branch','refs/heads/qual-launch-v1-probe*',('update','deletion','non_fast_forward'),[])
+              rule(api,p['main_freeze_rule_id'],'branch','~DEFAULT_BRANCH',('update','deletion','non_fast_forward'),[])
+
+
+          def bind_run(api,p,rid,head,child=False,actor_id=None):
+              need(pos(rid),'RUN_ID');r=api.get('/actions/runs/'+str(rid));wid=p['child_workflow_id' if child else 'controller_workflow_id'];path='.github/workflows/probe-'+('child' if child else 'controller')+'.yml'
+              need(r.get('id')==rid and type(r.get('run_attempt')) is int and r['run_attempt']==1 and r.get('workflow_id')==wid and r.get('head_sha')==head and r.get('head_branch')=='main' and r.get('event')=='workflow_dispatch' and r.get('path')==path and r.get('repository',{}).get('id')==p['repository_id'],'RUN_BINDING')
+              a=r.get('actor',{});need(pos(a.get('id')) and (a['id']!=OWNER_ID if child else a['id']==OWNER_ID),'RUN_ACTOR')
+              if not child:need(a.get('login')==OWNER_LOGIN,'RUN_OWNER_LOGIN')
+              if actor_id is not None:need(a['id']==actor_id,'ACTOR_CONTEXT')
+              if r.get('triggering_actor') is not None:need(r['triggering_actor'].get('id')==a['id'],'TRIGGER_ACTOR')
+              return r
+
+
+          def review(api,p,rid,comment):
+              h=api.get('/actions/runs/'+str(rid)+'/approvals');need(type(h) is list and len(h)==1,'REVIEW_COUNT');r=h[0]
+              need(r.get('state')=='approved' and r.get('comment')==comment and r.get('user',{}).get('id')==OWNER_ID and r['user'].get('login')==OWNER_LOGIN,'REVIEW_OWNER_COMMENT')
+              e=r.get('environments');need(type(e) is list and len(e)==1 and e[0].get('id')==p['environment_id'] and e[0].get('name')==ENV,'REVIEW_ENV')
+
+
+          def start(child=False):
+              need(os.environ.get('GITHUB_REPOSITORY')==REPO and os.environ.get('GITHUB_REF')=='refs/heads/main' and os.environ.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and numeric_env('GITHUB_RUN_ATTEMPT')==1,'LOCAL_SCOPE')
+              need(os.environ.get('RUNNER_OS')=='Linux' and os.environ.get('RUNNER_ARCH')=='X64','RUNNER_SCOPE')
+              need(not any(k.startswith('ACTIONS_ID_TOKEN_REQUEST_') for k in os.environ),'OIDC_PRESENT')
+              head=os.environ.get('GITHUB_SHA','');need(hex40(head),'LOCAL_HEAD')
+              rid=numeric_env('GITHUB_RUN_ID');act=numeric_env('GITHUB_ACTOR_ID');case=os.environ.get('PROBE_CASE','');need(case in CASES,'CASE')
+              need(case not in ('PR-2','PR-7'),'CASE_DEFERRED_OR_REDUNDANT')
+              api=API(os.environ.pop('QUAL_API_TOKEN',''),child);p=policy_read(api,head)
+              need(numeric_env('GITHUB_REPOSITORY_ID')==p['repository_id'] and numeric_env('GITHUB_REPOSITORY_OWNER_ID')==p['organization_id'],'LOCAL_NUMERIC_SCOPE')
+              preflight(api,p,head);run=bind_run(api,p,rid,head,child,act)
+              return api,p,head,rid,case,run
+
+
+          def get_job(api,p,rid,name):
+              j=api.get('/actions/runs/'+str(rid)+'/attempts/1/jobs?per_page=100');need(j.get('total_count')==1 and type(j.get('jobs')) is list and len(j['jobs'])==1,'JOB_COUNT');v=j['jobs'][0]
+              need(pos(v.get('id')) and v.get('run_id')==rid and type(v.get('run_attempt')) is int and v['run_attempt']==1 and v.get('name')==name,'JOB_BINDING');return v
+
+
+          def stop_main(fn):
+              case=os.environ.get('PROBE_CASE','')
+              try:fn()
+              except BaseException as exc:
+                  # Only fixed internal reason codes, never provider text or stack traces.
+                  code=exc.args[0] if type(exc) is Stop and len(exc.args)==1 and type(exc.args[0]) is str and re.fullmatch('[A-Z0-9_]{1,80}',exc.args[0]) else 'PROBE_INCOMPLETE_STOP'
+                  if case in CASES:emit(case,'STOP',result=code,synthetic_only=True)
+                  else:print('STOP: INVALID_CASE',flush=True)
+                  sys.exit(78)
+
+          """Inlined after probe_common.py. Read-only synthetic child. Never stages real source."""
+
+          def main():
+              api,p,head,rid,case,run=start(True)
+              need(case in ('PR-1','PR-2','PR-3','PR-7'),'CHILD_CASE')
+              parent=numeric_env('PROBE_PARENT_RUN_ID');need(parent!=rid,'PARENT_ID')
+              bind_run(api,p,parent,head,False)
+              review(api,p,parent,'probe:'+case+':'+head)
+              review(api,p,rid,'probe-child:'+case+':'+str(parent)+':'+head)
+              job=get_job(api,p,rid,'probe-child')
+              if case=='PR-7':
+                  # No real guest is admitted: rootfs, host capability checks and pre-guest
+                  # commitment are not yet implemented. Observe only OIDC absence and the
+                  # distinct read-only child context. Never print any token or runner path.
+                  need(not any(k.startswith('ACTIONS_ID_TOKEN_REQUEST_') for k in os.environ),'OIDC_PRESENT')
+                  emit(case,'PARTIAL',run_id=rid,job_id=job['id'],actor_id=run['actor']['id'],guest_boundary_partial=True,result='GUEST_CONFINEMENT_NOT_IMPLEMENTED',synthetic_only=True)
+                  # Deliberate nonzero exit; PR-7 cannot be sealed RUN_PASS.
+                  raise Stop('GUEST_CONFINEMENT_NOT_IMPLEMENTED')
+              emit(case,'OBSERVATION',run_id=rid,job_id=job['id'],actor_id=run['actor']['id'],approval_history_match=True,synthetic_only=True)
+
+          if __name__=='__main__':stop_main(main)
+          QUAL_PY
